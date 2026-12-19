@@ -24,19 +24,33 @@ Checked against the code on 2026-12-19, and updated the same day with the author
 3. **Where the hotspot runs:** only the signage and terminal profiles, only in cloud mode. There the setup screen replaces the running page once the hotspot opens. On a workstation it never opens, with no override, because that is the secure profile. Local mode is parked under "Later". The `wifi` list works everywhere.
 4. **Networks chosen from a phone** are saved only in NetworkManager, so they survive `pull` and `apply`.
    - If the network is already saved, that same connection gets the new password. A second connection with the same name is never created.
-   - The connection is marked as set from the phone, and `apply` does not overwrite its password. The author updates the config by hand to match.
+   - The `wifi` list in the config is for first setup only. `apply` adds a network the box does not know yet and never changes one it already has. After that, NetworkManager is in charge. See "Wi-Fi list: first setup only" below.
 5. **SSH keys:** `remote_admin.ssh_public_key` is a list of public keys. It is empty in the public repo, and SSH stays off by default. The operator's own key lives in their own config template, never in this repo.
    - `apply` installs the keys first, then turns password login off.
    - With SSH on and an empty list, `apply` leaves password login on and prints a warning.
    - There is never a default SSH password, and a customer's box never ships with password SSH on.
 6. **SSH and RDP** are reachable only over Tailscale (phase 6).
 
+### Wi-Fi list: first setup only
+
+`apply` asks one question per network in the list: is it already saved on this box? If not, it adds it. If so, it leaves it alone and prints `"Shop WiFi" is already saved, left unchanged`. This replaces an earlier idea of marking phone-set passwords and comparing them with the config.
+
+Why: an `apply` can never break a customer's working connection, and there is nothing to track.
+
+Trade-offs:
+
+- Changing a password in the config does nothing on a box that already has that network, even to fix a typo. Change it from a phone through the hotspot, in Aurora's Wi-Fi settings, or with `nmcli` (also works over Tailscale).
+- Priority is set when a network is first added. Reordering the list later does not change that box.
+- A replacement box starts from the config. If the customer changed the password from a phone and the config was not updated, the new box opens its hotspot and they enter the password again.
+- Cloud-managed Wi-Fi passwords (under "Later") would only reach new boxes. Updating existing boxes would need its own feature.
+
 ### To confirm
 
-Two details the answers leave open. The plan uses the proposal unless told otherwise.
+**When should `apply` close SSH and RDP on the site network?**
 
-- **Phone password and a later config change.** If `apply` never touches a phone-set password, a newer password in the config would be ignored forever. Proposal: `apply` warns while the two differ, and removes the mark once they match. After that, config changes apply normally again.
-- **When the site network is closed.** Closing it before Tailscale is connected would cut off SSH during office setup. Proposal: `apply` closes SSH and RDP on the site network only once Tailscale is connected, and prints a warning until then.
+- The problem: at the office, connected to a new box over SSH, running `just apply` before Tailscale is set up would cut off that connection.
+- Proposal: one check during `apply`. If Tailscale is connected, close them. If not, leave them open and print a warning.
+- Alternative: no check, and a README rule to always set up Tailscale first. Slightly less code, but forgetting the rule means going to the box with a keyboard.
 
 ### How it will behave
 
@@ -74,7 +88,7 @@ A box prepared on the office Wi-Fi remembers that network, so at the customer's 
 
 - `just status` never prints Wi-Fi or hotspot passwords. Only the kiosk's setup screen shows the hotspot password.
 - The `hotspot` keys are accepted but have no effect on workstations and in local mode; `just status` says the hotspot is off and why.
-- `wifi` networks are tried in list order. Networks added from a phone come after them.
+- `wifi` is for first setup only: `apply` adds missing networks and never changes saved ones. They are tried in list order, and networks added from a phone come after them.
 - `apply` adds SSH keys but never removes any. Taking a key out of the list does not remove it from the box.
 - Removing a network from `wifi` does not make the box forget it.
 - Older DigiDisplay versions reject unknown keys, so run `git pull` on a box before giving it a config with these settings.
@@ -113,8 +127,8 @@ One new background service, run as root because it controls the network and uses
 
 Each phase ends with a manual check before the next one starts.
 
-1. **Settings and saved Wi-Fi.** Add the keys; `apply` saves the `wifi` list with priorities.
-   Check: with two networks listed, the box joins the first; with the first switched off, it joins the second after a reboot. This also works on a workstation and in local mode.
+1. **Settings and saved Wi-Fi.** Add the keys; `apply` adds the networks from the `wifi` list that are not saved yet, with priorities.
+   Check: with two networks listed, the box joins the first; with the first switched off, it joins the second after a reboot. This also works on a workstation and in local mode. Change a password in the config and run `apply` again: the saved network is unchanged and `apply` says so.
 2. **Hotspot and watcher.** Open, close and retry as in the table above, with the firewall zone.
    Check: switch the router off and the hotspot appears; switch it on and the box reconnects. From a phone on the hotspot, SSH and RDP are refused. With the router on but its internet unplugged, no hotspot appears. A cable to an unpowered switch does not block the hotspot. A workstation and a local-mode box never open one.
 3. **Phone setup page.** List of networks, hidden or unlisted network option, password, error message, automatic pop-up.
@@ -228,8 +242,8 @@ All of these keys are optional except `profile`, `mode` and `url`.
 - `wifi`: networks to join, first one tried first. Only the network name and password are needed; the security type is detected automatically. Corporate (WPA-Enterprise) networks with a username are not supported yet.
 - `hotspot.ssid`: defaults to the box's hostname.
 - `hotspot.password`: every box ships with the same default hotspot password. Because this repository is public, **treat the default as public** and change it for each deployment when that matters. The hotspot always has a password.
-- `just apply` saves each Wi-Fi network into NetworkManager. After that, the box remembers them even if the config file changes.
-- A network set up from a phone is saved on the box only, not in the config file, and survives `just pull` and `just apply`. If you fix a password from a phone, `just apply` keeps it and warns you until you put the same password in the config.
+- The `wifi` list is for first setup only. `just apply` adds networks the box does not know yet and never changes one it already has. To change a saved password, use the setup hotspot, Aurora's Wi-Fi settings, or `nmcli`.
+- A network set up from a phone is saved on the box only, not in the config file, and survives `just pull` and `just apply`. If the customer changes a password, update the config too, so a replacement box starts with the right one.
 - The config file and its timestamped backups contain these passwords. Keep them owner-only (`chmod 600`).
 
 ### When the hotspot starts
@@ -294,7 +308,7 @@ Keep your own key in your own config template. Do not commit it to this reposito
 
 - NetworkManager does almost everything: saved networks with priorities (`autoconnect-priority`, where a higher number wins, so the first in the list gets the highest), and the hotspot itself (`nmcli device wifi hotspot`, which uses 10.42.0.1).
 - The only real new code: a small watcher service (decides when to start and stop the hotspot and when to retry) and a small branded setup page served on 10.42.0.1 that answers every address (captive-portal style), lists the last scan, and saves the chosen network.
-- Before saving a network from the phone, look for an existing connection with the same SSID and update it. Mark it inside the connection itself, so `apply` can tell.
+- Before saving a network from the phone, look for an existing connection with the same SSID and update it.
 - Written in-house rather than using an existing tool, so it matches DigiDisplay branding and the config format.
 - Firewall: on the hotspot interface, allow only DHCP, DNS and the setup page. No SSH or RDP.
 - If `hotspot.password` is missing, use the shipped default; never open an unprotected hotspot.
