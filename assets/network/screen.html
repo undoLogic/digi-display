@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiDisplay Wi-Fi setup</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 4vmin; font: clamp(18px, 3vmin, 44px)/1.45 system-ui, sans-serif; background: #101a2b; color: #f2f5fa; }
+  main { width: 100%; max-width: 46em; }
+  h1 { margin: 0 0 .5em; font-size: 1.9em; line-height: 1.15; }
+  ol { margin: 0; padding-left: 1.3em; }
+  li { margin-bottom: .8em; }
+  strong { display: inline-block; padding: 0 .35em; border-radius: .2em; background: #f2f5fa; color: #101a2b; font-family: ui-monospace, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+  #note { min-height: 1.5em; margin: 1em 0 0; color: #ffd27a; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Checking the network...</h1>
+  <ol id="steps" hidden>
+    <li>On your phone, join the Wi-Fi network <strong id="ssid"></strong><br>Password: <strong id="password"></strong></li>
+    <li>Open a browser and type <strong id="address"></strong></li>
+    <li>Choose your Wi-Fi network and enter its password.</li>
+  </ol>
+  <p id="note" role="status"></p>
+</main>
+<script>
+  // The launcher puts the kiosk's own address after the #.
+  var kioskUrl = decodeURIComponent(location.hash.slice(1));
+  var notes = {
+    retrying: "Trying the saved networks. The setup network is back in about a minute.",
+    connecting: "Connecting...",
+    waiting: "Looking for a network...",
+    unavailable: "The setup network could not open. Plug in a network cable."
+  };
+
+  function show(status) {
+    var connected = status.state === "connected";
+    ["ssid", "password", "address"].forEach(function (id) {
+      document.getElementById(id).textContent = status[id];
+    });
+    document.getElementById("title").textContent = connected ? "Connected" : "This screen needs Wi-Fi";
+    document.getElementById("steps").hidden = connected || status.state === "unavailable";
+    document.getElementById("note").textContent = connected ? "" : notes[status.state] || status.error;
+    if (connected && /^https?:\/\//.test(kioskUrl)) {
+      setTimeout(function () { location.replace(kioskUrl); }, 4000);
+      return;
+    }
+    setTimeout(check, 2000);
+  }
+
+  function check() {
+    fetch("/status").then(function (response) { return response.json(); }).then(show)
+      .catch(function () { setTimeout(check, 2000); });
+  }
+
+  check();
+</script>
+</body>
+</html>

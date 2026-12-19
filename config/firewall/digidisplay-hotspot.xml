@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>DigiDisplay hotspot</short>
+  <description>Phones on the setup hotspot: an address, DNS and the setup page. Nothing else.</description>
+  <service name="dhcp"/>
+  <service name="dns"/>
+  <port protocol="tcp" port="80"/>
+</zone>

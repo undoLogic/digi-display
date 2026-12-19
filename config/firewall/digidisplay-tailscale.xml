@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>DigiDisplay Tailscale</short>
+  <description>Remote administration over Tailscale: SSH and RDP only.</description>
+  <interface name="tailscale0"/>
+  <service name="ssh"/>
+  <port protocol="tcp" port="3389"/>
+</zone>

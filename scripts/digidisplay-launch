@@ -74,6 +74,28 @@ wait_for_network() {
   warn "No network address was detected after 60 seconds. Starting Firefox anyway."
 }
 
+# Boxes with the setup hotspot: wait until there is a connection or the hotspot is open
+# (about 2 minutes). Returns 0 when the setup screen should be shown.
+setup_screen_needed() {
+  local state
+  local seconds=0
+
+  [ "$DD_HOTSPOT_ENABLED" = "true" ] && [ "$DD_WAIT_FOR_NETWORK" = "true" ] || return 1
+
+  while [ "$seconds" -lt 210 ]; do
+    state="$(curl --silent --noproxy '*' --max-time 2 "${DD_SETUP_SCREEN_URL%%#*}state" || true)"
+    case "$state" in
+      connected|unavailable) return 1 ;;
+      hotspot|retrying|connecting) return 0 ;;
+      waiting) ;;
+      *) [ "$seconds" -lt 30 ] || { warn "digidisplay-network.service is not answering."; return 1; } ;;
+    esac
+    sleep 2
+    seconds=$((seconds + 2))
+  done
+  return 1
+}
+
 prepare_firefox_profile() {
   mkdir -p "$PROFILE_DIR"
 
@@ -102,7 +124,12 @@ main() {
 
   wait_for_graphical_session
   disable_display_blanking
-  wait_for_network "$DD_WAIT_FOR_NETWORK"
+  if setup_screen_needed; then
+    log "No connection. Showing the Wi-Fi setup screen."
+    url="$DD_SETUP_SCREEN_URL"
+  else
+    wait_for_network "$DD_WAIT_FOR_NETWORK"
+  fi
   prepare_firefox_profile
   close_existing_firefox
 
@@ -116,7 +143,7 @@ main() {
     prepare_firefox_profile
   fi
 
-  log "Launching DigiDisplay: $url"
+  log "Launching DigiDisplay: $DD_LAUNCH_URL"
 
   if [ "$command_name" = "flatpak" ]; then
     if [ "$DD_KIOSK" = "true" ]; then

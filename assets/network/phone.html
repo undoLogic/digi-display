@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiDisplay Wi-Fi setup</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 20px; font: 18px/1.5 system-ui, sans-serif; background: #f3f5f8; color: #17202c; }
+  main { max-width: 440px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  p { margin: 0 0 20px; color: #4a5667; }
+  .error { padding: 12px 14px; border-radius: 8px; background: #fde8e8; color: #8f1d1d; }
+  .error:empty { display: none; }
+  label { display: block; margin: 16px 0 6px; font-weight: 600; }
+  select, input[type=password], input[type=text], button { width: 100%; min-height: 50px; padding: 10px 12px; font: inherit; border-radius: 8px; border: 1px solid #a9b4c2; background: #fff; color: inherit; }
+  .show { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+  .show input { width: 22px; height: 22px; }
+  button { margin-top: 20px; border: 0; background: #1a56b8; color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect to Wi-Fi</h1>
+  <p>Box: {{hotspot}}</p>
+  <p class="error" role="alert">{{error}}</p>
+  <form method="post" action="/">
+    <label for="ssid">Network</label>
+    <select id="ssid" name="ssid" required>
+      <option value="">Choose a network</option>
+      {{options}}
+    </select>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" maxlength="63" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <label class="show"><input type="checkbox" onchange="document.getElementById('password').type = this.checked ? 'text' : 'password'"> Show password</label>
+    <button type="submit">Connect</button>
+  </form>
+</main>
+</body>
+</html>

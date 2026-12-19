@@ -9,6 +9,7 @@ Usage:
   digidisplay-config explain                table of settings and where each came from
   digidisplay-config template PROFILE [--advanced]
                                             a new config as JSON
+  digidisplay-config network                saved Wi-Fi and hotspot settings as JSON (contains passwords)
   digidisplay-config get KEY                one raw value, without validation
   digidisplay-config set-token              store the token read from stdin
 """
@@ -19,7 +20,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 REPO_DIR = Path(__file__).resolve().parents[2]
 PROFILE_DIR = REPO_DIR / "config" / "profiles"
@@ -30,6 +31,14 @@ MODES = ("cloud", "local")
 DEMO_URL = "https://www.digi-display.com/en/Pages/demoSlideshow"
 LOCAL_URL = "http://localhost"
 HOSTNAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+# The kiosk's setup screen, served by scripts/digidisplay-network.
+SETUP_SCREEN_URL = "http://127.0.0.1:8480/"
+DEFAULT_HOTSPOT_PASSWORD = "changeme"
+
+REMOVED = {
+    "remote_admin.ssh": "SSH is now always on, by key only. Delete this key from the config.",
+}
 
 # Every supported key, in the order init --advanced writes them.
 SCHEMA = {
@@ -45,7 +54,9 @@ SCHEMA = {
     "virtual_keyboard": ("enum", ("off", "on_touch", "always")),
     "idle_return": ("seconds", None),
     "idle_lock_minutes": ("seconds", None),
-    "remote_admin.ssh": ("bool", None),
+    "wifi": ("wifi", None),
+    "hotspot.ssid": ("ssid", None),
+    "hotspot.password": ("wifi_password", None),
     "remote_admin.rdp": ("bool", None),
     "reboot_after_apply": ("bool", None),
     "token": ("secret", None),
@@ -56,7 +67,9 @@ SCHEMA = {
 
 BUILT_IN = {
     "hostname": "",
-    "remote_admin.ssh": False,
+    "wifi": [],
+    "hotspot.ssid": "",
+    "hotspot.password": DEFAULT_HOTSPOT_PASSWORD,
     "remote_admin.rdp": False,
     "reboot_after_apply": False,
     "token": "",
@@ -117,6 +130,9 @@ def load_profile(profile):
 def resolve(data):
     """Return {key: (value, source)} for every key in SCHEMA."""
     written = flatten(data)
+    for key, reason in REMOVED.items():
+        if key in written:
+            raise ConfigError(f"{key} was removed. {reason}")
     unknown = sorted(set(written) - set(SCHEMA))
     if unknown:
         raise ConfigError(f"Unknown key(s): {', '.join(unknown)}. See docs/features/config-schema.md.")
@@ -155,6 +171,42 @@ def validate(key, value):
         raise ConfigError(f"{key} must start with http:// or https://.")
     if kind == "hostname" and value and not HOSTNAME_RE.fullmatch(value):
         raise ConfigError(f"{key} must be 1-63 letters, digits, or hyphens and cannot start or end with a hyphen.")
+    if kind == "ssid" and value != "":
+        validate_ssid(key, value)
+    if kind == "wifi_password":
+        validate_wifi_password(key, value)
+    if kind == "wifi":
+        validate_wifi(value)
+
+
+def validate_ssid(key, value):
+    if not isinstance(value, str) or not value.isprintable() or not 1 <= len(value.encode()) <= 32:
+        raise ConfigError(f"{key} must be a network name of 1 to 32 characters.")
+
+
+def validate_wifi_password(key, value):
+    if not isinstance(value, str) or not re.fullmatch(r"[ -~]{8,63}", value):
+        raise ConfigError(f"{key} must be 8 to 63 characters, without accents or emoji.")
+
+
+def validate_wifi(networks):
+    if not isinstance(networks, list):
+        raise ConfigError('wifi must be a list, for example [{"ssid": "Shop WiFi", "password": "shop-password"}].')
+    names = set()
+    for number, network in enumerate(networks, start=1):
+        if not isinstance(network, dict) or "ssid" not in network or set(network) - {"ssid", "password"}:
+            raise ConfigError(f"wifi entry {number} must have an ssid and, unless the network is open, a password.")
+        validate_ssid(f"wifi entry {number}: ssid", network["ssid"])
+        if "password" in network:
+            validate_wifi_password(f"wifi entry {number}: password", network["password"])
+        if network["ssid"] in names:
+            raise ConfigError(f"wifi lists \"{network['ssid']}\" more than once.")
+        names.add(network["ssid"])
+
+
+def hotspot_enabled(settings):
+    """The setup hotspot is for signage and terminal boxes in cloud mode only."""
+    return settings["profile"][0] != "workstation" and settings["mode"][0] == "cloud"
 
 
 def launch_url(url, idle_return):
@@ -174,11 +226,13 @@ def shell_value(value):
 def command_shell():
     settings = resolve(read_config())
     for key, (value, _source) in settings.items():
-        if SCHEMA[key][0] == "secret":
+        if SCHEMA[key][0] in ("secret", "wifi", "wifi_password"):
             continue
         print(f"DD_{key.replace('.', '_').upper()}={shlex.quote(shell_value(value))}")
-    url = settings["url"][0]
-    print(f"DD_LAUNCH_URL={shlex.quote(launch_url(url, settings['idle_return'][0]))}")
+    url = launch_url(settings["url"][0], settings["idle_return"][0])
+    print(f"DD_LAUNCH_URL={shlex.quote(url)}")
+    print(f"DD_SETUP_SCREEN_URL={shlex.quote(SETUP_SCREEN_URL + '#' + quote(url, safe=''))}")
+    print(f"DD_HOTSPOT_ENABLED={shell_value(hotspot_enabled(settings))}")
 
 
 def command_explain():
@@ -186,8 +240,10 @@ def command_explain():
     width = max(len(key) for key in settings)
     print(f"{'Setting'.ljust(width)}  {'Value'.ljust(52)}  Source")
     for key, (value, source) in settings.items():
-        if SCHEMA[key][0] == "secret":
+        if SCHEMA[key][0] in ("secret", "wifi_password"):
             shown = "(set)" if value else "(not set)"
+        elif key == "wifi":
+            shown = ", ".join(network["ssid"] for network in value) or "(not set)"
         else:
             shown = shell_value(value) or "(not set)"
         print(f"{key.ljust(width)}  {shown.ljust(52)}  {source}")
@@ -201,6 +257,18 @@ def command_template(profile, advanced):
         return print(json.dumps(basic, indent=2))
     settings = resolve(basic)
     print(json.dumps(nest({key: value for key, (value, _source) in settings.items()}), indent=2))
+
+
+def command_network():
+    settings = resolve(read_config())
+    print(json.dumps({
+        "wifi": settings["wifi"][0],
+        "hotspot": {
+            "enabled": hotspot_enabled(settings),
+            "ssid": settings["hotspot.ssid"][0],
+            "password": settings["hotspot.password"][0],
+        },
+    }))
 
 
 def command_get(key):
@@ -229,6 +297,8 @@ def main(args):
         command_explain()
     elif args[:1] == ["template"] and len(args) in (2, 3):
         command_template(args[1], args[2:] == ["--advanced"])
+    elif args == ["network"]:
+        command_network()
     elif args[:1] == ["get"] and len(args) == 2:
         command_get(args[1])
     elif args == ["set-token"]:

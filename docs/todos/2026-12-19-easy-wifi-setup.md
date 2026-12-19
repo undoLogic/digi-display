@@ -4,7 +4,7 @@ How a DigiDisplay box goes from a fresh flash to a terminal running at a custome
 
 ## For review before programming
 
-Checked against the code on 2026-12-19, and updated the same day with the author's answers to the six open questions. Nothing is built yet.
+Checked against the code on 2026-12-19, and updated the same day with the author's answers to the six open questions. All five phases are built, and none are tested on a real box yet.
 
 ### Scope
 
@@ -32,6 +32,7 @@ One job: getting a box that is **already set up** onto a new Wi-Fi network, e.g.
 5. **SSH keys:** no new setting. The operator copies their public key to the box from a USB stick during local setup. The existing `remote_admin.ssh` setting is removed, because SSH is always on.
    - Every `apply` does the same three things, in this order: turns SSH password login off, closes SSH on the site network, then turns SSH on. So SSH is never open with a password, not even briefly.
    - The result on every box: SSH on, by key only, over Tailscale only.
+   - These steps need admin rights. Workstation users without them still run `apply` for their own kiosk: the network, firewall and SSH steps are skipped with a warning. An administrator runs `apply` once on the box first.
    - Forgetting the key means no SSH until it is added at the box.
 6. **SSH and RDP** are reachable only over Tailscale (phase 5). `apply` closes them on the site network every time, without checking Tailscale first. First setup is done at the box with a keyboard and screen, so being cut off there does not matter.
 7. **Setup screen:** shown only when the kiosk starts while the hotspot is needed. It shows the hotspot name, the password and `http://10.42.0.1`. It never replaces a running page.
@@ -108,6 +109,7 @@ One new background service, run as root because it controls the network and uses
 | `scripts/lib/digidisplay-network-setup` (new) | `apply` steps: saved networks, hotspot profile, firewall zone, service install |
 | `scripts/digidisplay-network` (new, Python) | The watcher, the phone setup page and the kiosk's setup screen |
 | `assets/network/` (new) | HTML and CSS for the setup page and setup screen |
+| `config/firewall/` (new) | Firewall zones: hotspot, site network, Tailscale |
 | `systemd/digidisplay-network.service` (new) | Runs the watcher at boot |
 | `scripts/digidisplay-apply` | Calls the new steps, always turns SSH on with password login off, and always asks for sudo |
 | `scripts/digidisplay-launch` | At start, waits for a connection or the hotspot; opens the setup screen if the hotspot is open, otherwise the normal URL |
@@ -120,7 +122,7 @@ One new background service, run as root because it controls the network and uses
 
 ### Phases
 
-Each phase ends with a manual check before the next one starts.
+All phases are built together and tested on a real box in this order.
 
 1. **Settings and saved Wi-Fi.** Add the keys; `apply` adds the networks from the `wifi` list that are not saved yet, with priorities.
    Check: with two networks listed, the box joins the first; with the first switched off, it joins the second after a reboot. This also works on a workstation and in local mode. Change a password in the config and run `apply` again: the saved network is unchanged and `apply` says so.

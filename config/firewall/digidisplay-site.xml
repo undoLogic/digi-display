@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>DigiDisplay site network</short>
+  <description>The customer's network, and the default for every connection. No SSH, RDP or other incoming connections.</description>
+  <service name="dhcpv6-client"/>
+</zone>

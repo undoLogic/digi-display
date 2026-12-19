@@ -1,0 +1,15 @@
+[Unit]
+Description=DigiDisplay Wi-Fi setup hotspot
+Documentation=https://www.digi-display.com/en
+Wants=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/digidisplay/digidisplay-network serve
+ExecStopPost=-/usr/bin/nmcli connection down digidisplay-hotspot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

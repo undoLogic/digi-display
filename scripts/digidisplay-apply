@@ -5,6 +5,8 @@ set -Eeuo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/digidisplay-common"
 # shellcheck source=scripts/lib/digidisplay-local-runtime
 source "$REPO_DIR/scripts/lib/digidisplay-local-runtime"
+# shellcheck source=scripts/lib/digidisplay-network-setup
+source "$REPO_DIR/scripts/lib/digidisplay-network-setup"
 
 SERVICE_TEMPLATE="$REPO_DIR/systemd/digidisplay-user.service"
 USER_SYSTEMD_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -56,19 +58,20 @@ has_kwriteconfig() {
   command -v kwriteconfig6 >/dev/null 2>&1 || command -v kwriteconfig5 >/dev/null 2>&1
 }
 
-# Asks for the sudo password once, at the start, when a later step needs it.
-# sudo then remembers it for the rest of apply.
-request_sudo_if_needed() {
-  local needs_sudo="false"
-
-  if [ -n "$DD_HOSTNAME" ] && [ "$DD_HOSTNAME" != "$(hostname)" ]; then
-    needs_sudo="true"
+# Administrators get every step. Workstation users have no sudo rights: they only set up
+# their own kiosk, after an administrator has run apply once on the box.
+detect_admin_rights() {
+  IS_ADMIN="false"
+  if id -nG | grep -qw wheel || sudo -n true 2>/dev/null; then
+    IS_ADMIN="true"
+    return
   fi
-  [ "$DD_REMOTE_ADMIN_SSH" = "true" ] && needs_sudo="true"
-  [ "$DD_AUTOLOGIN" = "true" ] && needs_sudo="true"
-  [ "$DD_REMOTE_ADMIN_RDP" = "true" ] && needs_sudo="true"
+  [ "$DD_PROFILE" = "workstation" ] || fail "This user cannot run sudo. Run apply as an administrator."
+  warn "This user has no administrator rights. Only their own kiosk is set up; network, firewall and SSH are left as they are."
+}
 
-  [ "$needs_sudo" = "true" ] || return 0
+# Asks for the sudo password once, at the start. sudo then remembers it for the rest of apply.
+request_sudo() {
   log "Some settings need administrator rights. Enter your password once."
   sudo -v || fail "Could not get administrator rights. Nothing was changed."
 }
@@ -80,15 +83,12 @@ configure_hostname() {
   sudo hostnamectl set-hostname "$DD_HOSTNAME"
 }
 
-enable_ssh() {
-  sudo systemctl enable --now sshd.service
-  warn "SSH is enabled for this device. Keep it limited to trusted networks."
-}
-
 # KRDP ships NoNewPrivileges=true, which blocks the SELinux transition PAM needs
 # for password checks, so RDP logins always fail. /usr is read-only, so the
-# override goes in /etc.
+# override goes in /etc. Restarting KRDP drops open RDP sessions, so only do it when
+# the fix is new.
 enable_rdp_fix() {
+  [ "$(cat "$KRDP_DROPIN_DIR/override.conf" 2>/dev/null)" != $'[Service]\nNoNewPrivileges=false' ] || return 0
   sudo mkdir -p "$KRDP_DROPIN_DIR"
   printf '[Service]\nNoNewPrivileges=false\n' | sudo tee "$KRDP_DROPIN_DIR/override.conf" >/dev/null
   systemctl --user daemon-reload
@@ -270,7 +270,11 @@ main() {
 
   check_environment
   load_settings
-  request_sudo_if_needed
+  detect_admin_rights
+  if [ "$IS_ADMIN" = "true" ]; then
+    check_network_requirements
+    request_sudo
+  fi
   protect_config_files
   log "Profile: $DD_PROFILE, mode: $DD_MODE"
 
@@ -280,8 +284,10 @@ main() {
   fi
   ensure_firefox
 
-  configure_hostname
-  [ "$DD_REMOTE_ADMIN_SSH" = "true" ] && enable_ssh
+  if [ "$IS_ADMIN" = "true" ]; then
+    configure_hostname
+    configure_network
+  fi
   install_firefox_profile
   install_user_service
   configure_kde_locking
@@ -289,8 +295,10 @@ main() {
   configure_kde_virtual_keyboard
   configure_kde_menu_visibility
   install_wallpaper
-  [ "$DD_AUTOLOGIN" = "true" ] && configure_autologin
-  [ "$DD_REMOTE_ADMIN_RDP" = "true" ] && enable_rdp_fix
+  if [ "$IS_ADMIN" = "true" ]; then
+    [ "$DD_AUTOLOGIN" = "true" ] && configure_autologin
+    [ "$DD_REMOTE_ADMIN_RDP" = "true" ] && enable_rdp_fix
+  fi
 
   systemctl --user restart "$SERVICE_NAME"
 

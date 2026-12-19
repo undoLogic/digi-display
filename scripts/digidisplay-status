@@ -4,6 +4,22 @@ set -Eeuo pipefail
 # shellcheck source=scripts/lib/digidisplay-common
 source "$(dirname "${BASH_SOURCE[0]}")/lib/digidisplay-common"
 
+network_state() {
+  local state
+
+  if ! systemctl is-enabled --quiet digidisplay-network.service 2>/dev/null; then
+    printf 'no setup hotspot on this box (workstation, local mode, or apply has not run)'
+    return
+  fi
+  state="$(curl --silent --noproxy '*' --max-time 2 http://127.0.0.1:8480/state || true)"
+  case "$state" in
+    connected) printf 'connected, hotspot off' ;;
+    hotspot) printf 'not connected, hotspot on' ;;
+    "") printf 'digidisplay-network.service is not answering (journalctl -u digidisplay-network -n 50)' ;;
+    *) printf 'not connected, hotspot off (%s)' "$state" ;;
+  esac
+}
+
 log "DigiDisplay status"
 log "Config file: $(show_path "$CONFIG_FILE")"
 log "Backups: $(show_path "$BACKUP_DIR")/"
@@ -19,6 +35,7 @@ fi
 log
 log "Service enabled: $(systemctl --user is-enabled "$SERVICE_NAME" 2>/dev/null || true)"
 log "Service active: $(systemctl --user is-active "$SERVICE_NAME" 2>/dev/null || true)"
+log "Network: $(network_state)"
 log
 log "Recent logs:"
 journalctl --user -u "$SERVICE_NAME" -n 30 --no-pager || true

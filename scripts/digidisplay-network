@@ -1,0 +1,470 @@
+#!/usr/bin/python3
+"""Wi-Fi for a DigiDisplay box: saved networks and the setup hotspot.
+
+apply installs a root-owned copy in /usr/local/lib/digidisplay and runs it from there.
+
+Usage (as root):
+  digidisplay-network save     read `digidisplay-config network` JSON from stdin, add the
+                               networks this box does not know yet, and write the hotspot
+  digidisplay-network serve    the background service: opens the hotspot after about 2
+                               minutes without a connection, and serves the setup pages
+"""
+
+import html
+import json
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+CONNECTION_DIR = Path("/etc/NetworkManager/system-connections")
+PAGES_DIR = Path(__file__).resolve().parent
+
+HOTSPOT = "digidisplay-hotspot"
+HOTSPOT_UUID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "hotspot.digi-display.com"))
+HOTSPOT_FILE = CONNECTION_DIR / f"{HOTSPOT}.nmconnection"
+HOTSPOT_ADDRESS = "10.42.0.1"
+SCREEN_PORT = 8480
+
+OFFLINE_SECONDS = 120   # without a connection before the hotspot opens
+HOTSPOT_SECONDS = 300   # the hotspot stays open before saved networks are retried
+RETRY_SECONDS = 30      # for a saved network to connect
+POLL_SECONDS = 2
+
+
+def log(message):
+    print(message, flush=True)
+
+
+# --- NetworkManager ---------------------------------------------------------
+
+def nmcli(*args, timeout=90):
+    """Return (succeeded, output). Never pass a password: arguments are visible to every user."""
+    try:
+        result = subprocess.run(["nmcli", *args], capture_output=True, text=True, errors="replace",
+                                timeout=timeout, env={**os.environ, "LC_ALL": "C.UTF-8"})
+    except subprocess.TimeoutExpired:
+        return False, f"nmcli {args[0]} timed out"
+    return result.returncode == 0, result.stdout if result.returncode == 0 else result.stderr.strip()
+
+
+def split_terse(line):
+    """Split one line of `nmcli -t` output; nmcli escapes ':' and '\\' inside values."""
+    return [re.sub(r"\\(.)", r"\1", field) for field in re.findall(r"(?:^|:)((?:\\.|[^:\\])*)", line)]
+
+
+def terse_rows(*args):
+    succeeded, output = nmcli("-t", *args)
+    return [split_terse(line) for line in output.splitlines() if line] if succeeded else []
+
+
+def is_connected():
+    """A cable or Wi-Fi network has an address. An internet outage still counts as connected."""
+    return any(kind in ("ethernet", "wifi") and state == "connected" and name != HOTSPOT
+               for kind, state, name in terse_rows("-f", "TYPE,STATE,CONNECTION", "device"))
+
+
+def wifi_device():
+    for device, kind, state in terse_rows("-f", "DEVICE,TYPE,STATE", "device"):
+        if kind == "wifi" and state not in ("unmanaged", "unavailable"):
+            return device
+    return None
+
+
+def scan(rescan="yes"):
+    """Return {ssid: security} for networks in range that this box can join, strongest first."""
+    rows = []
+    for _attempt in range(3):  # just after the hotspot closes, the first scan can come back empty
+        rows = terse_rows("-f", "SSID,SECURITY,SIGNAL", "device", "wifi", "list", "--rescan", rescan)
+        if rows or rescan == "no":
+            break
+        time.sleep(3)
+    rows.sort(key=lambda row: int(row[2] or 0), reverse=True)
+    networks = {}
+    for ssid, security, _signal in rows:
+        if ssid and ssid.isprintable() and ssid not in networks and key_management(security) is not None:
+            networks[ssid] = security
+    return networks
+
+
+def key_management(security):
+    """Turn nmcli's SECURITY column into a key-mgmt value: "" = open network, None = not supported."""
+    words = set(security.replace("--", "").split())
+    if not words:
+        return ""
+    if "802.1X" in words or not words & {"WPA1", "WPA2", "WPA3"}:
+        return None
+    return "wpa-psk" if words & {"WPA1", "WPA2"} else "sae"
+
+
+def saved_connection(ssid):
+    """Return (uuid, file) of the saved connection for this network, or None."""
+    for connection, kind, filename in terse_rows("-f", "UUID,TYPE,FILENAME", "connection", "show"):
+        if kind != "802-11-wireless" or connection == HOTSPOT_UUID:
+            continue
+        succeeded, name = nmcli("-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", connection)
+        if succeeded and name.removesuffix("\n") == ssid:
+            return connection, Path(filename)
+    return None
+
+
+# --- Connection files: passwords go straight into owner-only files ----------
+
+def keyfile_value(text):
+    return text.replace("\\", "\\\\").replace(" ", "\\s")
+
+
+def security_section(key_mgmt, password):
+    if not key_mgmt:
+        return ""
+    return f"\n[wifi-security]\nkey-mgmt={key_mgmt}\npsk={keyfile_value(password)}\n"
+
+
+def wifi_keyfile(connection, ssid, key_mgmt, password, priority):
+    ssid_bytes = "".join(f"{byte};" for byte in ssid.encode())
+    return (
+        f"[connection]\nid={keyfile_value(ssid)}\nuuid={connection}\ntype=wifi\n"
+        f"autoconnect-priority={priority}\nautoconnect-retries=0\n"
+        f"\n[wifi]\nmode=infrastructure\nssid={ssid_bytes}\n"
+        f"{security_section(key_mgmt, password)}"
+        "\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n"
+    )
+
+
+def hotspot_keyfile(ssid, password):
+    ssid_bytes = "".join(f"{byte};" for byte in ssid.encode())
+    return (
+        f"[connection]\nid={HOTSPOT}\nuuid={HOTSPOT_UUID}\ntype=wifi\nautoconnect=false\nzone={HOTSPOT}\n"
+        f"\n[wifi]\nmode=ap\nband=bg\nssid={ssid_bytes}\n"
+        f"\n[wifi-security]\nkey-mgmt=wpa-psk\nproto=rsn;\npairwise=ccmp;\ngroup=ccmp;\npmf=1\npsk={keyfile_value(password)}\n"
+        f"\n[ipv4]\nmethod=shared\naddress1={HOTSPOT_ADDRESS}/24\n\n[ipv6]\nmethod=disabled\n"
+    )
+
+
+def replace_security(text, key_mgmt, password):
+    """Return a connection file with its Wi-Fi security replaced and everything else kept."""
+    kept, keep = [], True
+    for line in text.splitlines():
+        if line.startswith("["):
+            keep = line.strip() not in ("[wifi-security]", "[802-11-wireless-security]")
+        if keep and not re.match(r"security\s*=", line):
+            kept.append(line)
+    return "\n".join(kept).rstrip() + "\n" + security_section(key_mgmt, password)
+
+
+def install_connection(path, text):
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
+    temporary.replace(path)
+    nmcli("connection", "load", str(path))
+
+
+# --- save: called by apply --------------------------------------------------
+
+def command_save():
+    settings = json.load(sys.stdin)
+    save_networks(settings["wifi"])
+    save_hotspot(settings["hotspot"])
+
+
+def save_networks(networks):
+    """Add networks the box does not know yet. A saved one is never changed."""
+    in_range = scan(rescan="no") if networks else {}
+    for position, network in enumerate(networks):
+        ssid = network["ssid"]
+        password = network.get("password")
+        if saved_connection(ssid):
+            log(f'Wi-Fi "{ssid}" is already saved, left unchanged.')
+            continue
+        key_mgmt = ""
+        if password is not None:
+            key_mgmt = key_management(in_range.get(ssid, "")) or "wpa-psk"
+        add_connection(ssid, key_mgmt, password, priority=max(100 - position, 1))
+        if not saved_connection(ssid):
+            sys.exit(f'ERROR: NetworkManager did not accept the Wi-Fi network "{ssid}".')
+        log(f'Wi-Fi "{ssid}" saved.')
+
+
+def add_connection(ssid, key_mgmt, password, priority):
+    connection = str(uuid.uuid4())
+    path = CONNECTION_DIR / f"digidisplay-{connection}.nmconnection"
+    install_connection(path, wifi_keyfile(connection, ssid, key_mgmt, password, priority))
+    return connection
+
+
+def save_hotspot(hotspot):
+    if not hotspot["enabled"]:
+        nmcli("connection", "delete", HOTSPOT_UUID)
+        HOTSPOT_FILE.unlink(missing_ok=True)
+        return
+    ssid = hotspot["ssid"] or socket.gethostname().split(".")[0][:32]
+    install_connection(HOTSPOT_FILE, hotspot_keyfile(ssid, hotspot["password"]))
+    if not nmcli("connection", "show", HOTSPOT_UUID)[0]:
+        sys.exit("ERROR: NetworkManager did not accept the setup hotspot.")
+    log(f'Setup hotspot: "{ssid}"')
+
+
+# --- serve: the background service ------------------------------------------
+
+class Box:
+    """What the pages show, and the network a phone asked for.
+
+    state: waiting (no connection yet), hotspot, retrying, connecting, connected,
+    or unavailable (the hotspot could not open).
+    """
+
+    def __init__(self):
+        self.state = "waiting"
+        self.error = ""
+        self.networks = {}
+        self.ssid = ""
+        self.password = ""
+        self.requests = queue.Queue(maxsize=1)
+
+    def read_hotspot(self):
+        succeeded, output = nmcli("-s", "-e", "no", "-g", "802-11-wireless.ssid,802-11-wireless-security.psk",
+                                  "connection", "show", HOTSPOT_UUID)
+        if not succeeded:
+            sys.exit("ERROR: the setup hotspot is not configured. Run 'just apply'.")
+        self.ssid, self.password = output.splitlines()[:2]
+
+
+def command_serve():
+    box = Box()
+    box.read_hotspot()
+    close_hotspot()
+    start_server((HOTSPOT_ADDRESS, 80), PhonePage, box)
+    start_server(("127.0.0.1", SCREEN_PORT), KioskScreen, box)
+    watch(box)
+
+
+def watch(box):
+    offline_since = None
+    while True:
+        if is_connected():
+            if box.state != "connected":
+                log("Connected.")
+            box.state, box.error, offline_since = "connected", "", None
+        elif offline_since is None:
+            log("No connection.")
+            box.state, offline_since = "waiting", time.monotonic()
+        elif time.monotonic() - offline_since >= OFFLINE_SECONDS:
+            if not run_hotspot(box):
+                # No usable Wi-Fi adapter or no AP mode: leave NetworkManager to it, then try again.
+                wait_for_connection(HOTSPOT_SECONDS)
+            continue
+        time.sleep(POLL_SECONDS)
+
+
+def run_hotspot(box):
+    """Open the hotspot for one round, then retry the saved networks. False if it could not open."""
+    if wifi_device() is None:
+        box.state = "unavailable"
+        return False
+    box.networks = scan()
+    box.networks.pop(box.ssid, None)
+    if not open_hotspot(box):
+        return False
+
+    closes_at = time.monotonic() + HOTSPOT_SECONDS
+    while time.monotonic() < closes_at:
+        if is_connected():
+            close_hotspot()
+            return True
+        try:
+            ssid, password = box.requests.get(timeout=POLL_SECONDS)
+        except queue.Empty:
+            continue
+        if join_network(box, ssid, password):
+            return True
+        if not open_hotspot(box):
+            return False
+        closes_at = time.monotonic() + HOTSPOT_SECONDS
+
+    log("Closing the hotspot to retry the saved networks.")
+    box.state = "retrying"
+    close_hotspot()
+    wait_for_connection(RETRY_SECONDS)
+    return True
+
+
+def open_hotspot(box):
+    succeeded, message = nmcli("-w", "30", "connection", "up", HOTSPOT_UUID)
+    box.state = "hotspot" if succeeded else "unavailable"
+    log(f'Hotspot "{box.ssid}" is open.' if succeeded else f"The hotspot could not open: {message}")
+    return succeeded
+
+
+def close_hotspot():
+    nmcli("connection", "down", HOTSPOT_UUID)
+
+
+def wait_for_connection(seconds):
+    ends_at = time.monotonic() + seconds
+    while time.monotonic() < ends_at and not is_connected():
+        time.sleep(POLL_SECONDS)
+
+
+def join_network(box, ssid, password):
+    """Join the network chosen on a phone. If it fails, everything saved stays as it was."""
+    log(f'Joining "{ssid}" from the setup page.')
+    box.state, box.error = "connecting", ""
+    time.sleep(2)  # lets the phone receive the answer page before the hotspot closes
+    close_hotspot()
+
+    key_mgmt = key_management(box.networks[ssid])
+    saved = saved_connection(ssid)
+    if saved:
+        connection, path = saved
+        previous = path.read_text()
+        install_connection(path, replace_security(previous, key_mgmt, password))
+    else:
+        connection = add_connection(ssid, key_mgmt, password, priority=0)
+
+    nmcli("device", "wifi", "list", "--rescan", "yes")
+    if nmcli("-w", str(RETRY_SECONDS), "connection", "up", connection)[0]:
+        return True
+
+    log(f'Could not join "{ssid}".')
+    nmcli("connection", "down", connection)
+    if saved:
+        install_connection(path, previous)
+    else:
+        nmcli("connection", "delete", connection)
+    box.error = f'Could not join "{ssid}". Check the password and try again.'
+    return False
+
+
+# --- Pages ------------------------------------------------------------------
+
+class HotspotServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # The hotspot address only exists while the hotspot is open.
+        self.socket.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        super().server_bind()
+
+
+def start_server(address, handler, box):
+    server = HotspotServer(address, handler)
+    server.box = box
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+class Page(BaseHTTPRequestHandler):
+    timeout = 15
+    host = ""
+
+    def log_message(self, *args):
+        pass
+
+    def allowed(self):
+        """Refuse requests that another website makes through the visitor's browser."""
+        origin = self.headers.get("Origin")
+        if self.headers.get("Host") == self.host and origin in (None, f"http://{self.host}"):
+            return True
+        self.answer(403, "Forbidden", "text/plain")
+        return False
+
+    def answer(self, status, body, kind="text/html"):
+        body = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class PhonePage(Page):
+    """http://10.42.0.1, for a phone on the hotspot."""
+
+    host = HOTSPOT_ADDRESS
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        if self.path != "/":
+            return self.answer(404, "Not found", "text/plain")
+        self.show_form(self.server.box.error)
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        box = self.server.box
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        if self.path != "/" or not 0 <= length <= 4096:
+            return self.answer(400, "Bad request", "text/plain")
+        form = parse_qs(self.rfile.read(length).decode(errors="replace"), keep_blank_values=True)
+        ssid = form.get("ssid", [""])[0]
+        password = form.get("password", [""])[0]
+
+        if ssid not in box.networks:
+            return self.show_form("Pick a network from the list.")
+        if key_management(box.networks[ssid]) and not re.fullmatch(r"[ -~]{8,63}", password):
+            return self.show_form("The password must be 8 to 63 characters.", ssid)
+        try:
+            box.requests.put_nowait((ssid, password))
+        except queue.Full:
+            return self.show_form("The box is already connecting. Wait a moment.")
+        self.answer(200, self.template("phone-connecting.html", ssid=ssid, hotspot=box.ssid))
+
+    def show_form(self, error, selected=""):
+        box = self.server.box
+        options = "".join(
+            f'<option value="{html.escape(ssid)}"{" selected" if ssid == selected else ""}>'
+            f'{html.escape(ssid)}{"" if key_management(security) else " (no password)"}</option>'
+            for ssid, security in box.networks.items()
+        )
+        page = self.template("phone.html", hotspot=box.ssid, error=error)
+        self.answer(200, page.replace("{{options}}", options))
+
+    @staticmethod
+    def template(name, **values):
+        page = (PAGES_DIR / name).read_text()
+        return re.sub(r"\{\{(\w+)\}\}",
+                      lambda match: html.escape(values[match[1]]) if match[1] in values else match[0], page)
+
+
+class KioskScreen(Page):
+    """http://127.0.0.1:8480, for the box's own screen."""
+
+    host = f"127.0.0.1:{SCREEN_PORT}"
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        box = self.server.box
+        if self.path == "/":
+            self.answer(200, (PAGES_DIR / "screen.html").read_text())
+        elif self.path == "/state":
+            self.answer(200, box.state, "text/plain")
+        elif self.path == "/status":
+            status = {"state": box.state, "error": box.error, "ssid": box.ssid, "password": box.password,
+                      "address": f"http://{HOTSPOT_ADDRESS}"}
+            self.answer(200, json.dumps(status), "application/json")
+        else:
+            self.answer(404, "Not found", "text/plain")
+
+
+if __name__ == "__main__":
+    commands = {"save": command_save, "serve": command_serve}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__.strip())
+    commands[sys.argv[1]]()

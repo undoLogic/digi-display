@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# System-wide network steps of apply: saved Wi-Fi, the setup hotspot, the firewall
+# and SSH. Every step needs sudo. Source it after digidisplay-common and load_settings.
+
+NETWORK_INSTALL_DIR="/usr/local/lib/digidisplay"
+NETWORK_SERVICE="digidisplay-network.service"
+SSHD_DROPIN="/etc/ssh/sshd_config.d/00-digidisplay.conf"
+
+check_network_requirements() {
+  command -v nmcli >/dev/null 2>&1 || fail "NetworkManager (nmcli) is required."
+  command -v firewall-cmd >/dev/null 2>&1 || fail "firewalld is required."
+  systemctl is-active --quiet firewalld.service || fail "firewalld is not running. Start it with: sudo systemctl enable --now firewalld"
+}
+
+# The service runs as root, so it runs from a root-owned copy and never from the home folder.
+install_network_files() {
+  sudo mkdir -p "$NETWORK_INSTALL_DIR"
+  sudo install -o root -g root -m 755 "$REPO_DIR/scripts/digidisplay-network" "$NETWORK_INSTALL_DIR/"
+  sudo install -o root -g root -m 644 "$REPO_DIR"/assets/network/*.html "$NETWORK_INSTALL_DIR/"
+}
+
+# Passwords go through a pipe, never on a command line.
+save_network_settings() {
+  python3 "$CONFIG_LIB" network | sudo /usr/bin/python3 -I "$NETWORK_INSTALL_DIR/digidisplay-network" save \
+    || fail "Could not save the Wi-Fi settings."
+}
+
+configure_network_service() {
+  if [ "$DD_HOTSPOT_ENABLED" != "true" ]; then
+    if [ -e "/etc/systemd/system/$NETWORK_SERVICE" ]; then
+      sudo systemctl disable --now "$NETWORK_SERVICE"
+      sudo rm -f "/etc/systemd/system/$NETWORK_SERVICE"
+      sudo systemctl daemon-reload
+    fi
+    return
+  fi
+
+  sudo install -o root -g root -m 644 "$REPO_DIR/systemd/$NETWORK_SERVICE" /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable "$NETWORK_SERVICE"
+  sudo systemctl restart "$NETWORK_SERVICE"
+}
+
+# Tailscale is allowed before the site network is closed, so apply over Tailscale does not cut itself off.
+configure_firewall() {
+  local old_zone
+
+  # Fails, possibly printing "no zone", when the interface is in no zone.
+  if old_zone="$(sudo firewall-cmd --permanent --get-zone-of-interface=tailscale0 2>/dev/null)" \
+    && [ "$old_zone" != "digidisplay-tailscale" ]; then
+    sudo firewall-cmd --quiet --permanent --zone="$old_zone" --remove-interface=tailscale0
+  fi
+
+  sudo install -o root -g root -m 644 "$REPO_DIR"/config/firewall/*.xml /etc/firewalld/zones/
+  sudo firewall-cmd --quiet --reload || fail "The firewall did not accept the DigiDisplay rules."
+  sudo firewall-cmd --quiet --zone=digidisplay-tailscale --change-interface=tailscale0
+  sudo firewall-cmd --quiet --set-default-zone=digidisplay-site
+  [ "$(sudo firewall-cmd --get-default-zone)" = "digidisplay-site" ] || fail "Could not close SSH and RDP on the site network."
+  log "Firewall: SSH and RDP are closed on the site network, open over Tailscale."
+}
+
+# sshd uses the first value it reads, so the 00- prefix makes this file win.
+disable_ssh_passwords() {
+  local sshd_settings
+
+  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee "$SSHD_DROPIN" >/dev/null
+  sudo chmod 600 "$SSHD_DROPIN"
+  sudo systemctl start sshd-keygen.target
+
+  sshd_settings="$(sudo sshd -T)" || fail "The SSH settings are not valid. SSH was not turned on."
+  if ! grep -qix 'passwordauthentication no' <<< "$sshd_settings" || ! grep -qix 'kbdinteractiveauthentication no' <<< "$sshd_settings"; then
+    fail "SSH password login could not be turned off. SSH was not turned on."
+  fi
+}
+
+# Order matters: SSH must never be open with a password, not even briefly.
+configure_remote_access() {
+  disable_ssh_passwords
+  configure_firewall
+  sudo systemctl enable sshd.service
+  sudo systemctl reload-or-restart sshd.service
+  log "SSH is on, by key only, over Tailscale only."
+  [ -s "$HOME/.ssh/authorized_keys" ] || log "No SSH key is installed for $USER yet. Add one to ~/.ssh/authorized_keys to connect."
+}
+
+configure_network() {
+  install_network_files
+  save_network_settings
+  configure_remote_access
+  configure_network_service
+}
