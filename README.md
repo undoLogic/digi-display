@@ -182,8 +182,9 @@ Do this on your own trusted network: until step 6 is finished, SSH still accepts
    ```bash
    mkdir -p ~/.ssh
    chmod 700 ~/.ssh
-   nano ~/.ssh/authorized_keys
+   touch ~/.ssh/authorized_keys
    chmod 600 ~/.ssh/authorized_keys
+   nano ~/.ssh/authorized_keys
    ```
 
    In `nano`, paste your **public** key (the contents of your `.pub` file, never the private key) on one line, then save.
