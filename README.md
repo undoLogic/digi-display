@@ -229,7 +229,7 @@ Example config. Replace every value with this box's own:
 - `mode` and `url`: see [Cloud and local mode](#cloud-and-local-mode)
 - `wifi`: the site's Wi-Fi, if you know it. Otherwise delete the whole `wifi` block.
 - `hotspot.password`: change it from the default for each customer (8 to 63 characters).
-- `remote_admin.rdp`: `true` if you manage the box over RDP. SSH has no setting: it is always on, by key only.
+- `remote_admin.rdp`: `true` if you manage the box over RDP. `just apply` then turns on the RDP server. SSH has no setting: it is always on, by key only.
 
 Keep real customer values in your own private config template, never in this repository.
 
@@ -258,7 +258,7 @@ From then on, connect with the new name.
    ssh -o PubkeyAuthentication=no USERNAME@TAILSCALE-HOST-NAME
    ```
 
-2. **RDP:** connect over the Tailscale address (e.g. with Remmina). Set the remote desktop login under Remote Desktop in the box's System Settings first. If it fails, see [Troubleshooting](#troubleshooting).
+2. **RDP:** connect over the Tailscale address (e.g. with Remmina). Log in with the box's Linux username and password. If it fails, see [Troubleshooting](#troubleshooting).
 3. **Hard power test:** pull the power cord and plug it back in. Without touching the box, check that it:
    - powers on by itself
    - logs in on its own

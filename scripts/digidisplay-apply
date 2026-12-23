@@ -16,7 +16,9 @@ FIREFOX_PREFS_SOURCE="$REPO_DIR/config/firefox/user.js"
 WALLPAPER_SOURCE="$REPO_DIR/assets/wallpaper/digidisplay-wallpaper.jpg"
 WALLPAPER_DEST="$HOME/.local/share/digidisplay/wallpaper.jpg"
 PLASMA_KEYBOARD_DESKTOP="${DIGIDISPLAY_PLASMA_KEYBOARD_DESKTOP:-/usr/share/applications/org.kde.plasma.keyboard.desktop}"
-KRDP_DROPIN_DIR="/etc/systemd/user/app-org.kde.krdpserver.service.d"
+KRDP_SERVICE="app-org.kde.krdpserver.service"
+KRDP_DROPIN_DIR="/etc/systemd/user/$KRDP_SERVICE.d"
+KRDP_DATA_DIR="$HOME/.local/share/krdpserver"
 
 check_environment() {
   if [ -r /etc/os-release ]; then
@@ -85,14 +87,62 @@ configure_hostname() {
 
 # KRDP ships NoNewPrivileges=true, which blocks the SELinux transition PAM needs
 # for password checks, so RDP logins always fail. /usr is read-only, so the
-# override goes in /etc. Restarting KRDP drops open RDP sessions, so only do it when
-# the fix is new.
-enable_rdp_fix() {
-  [ "$(cat "$KRDP_DROPIN_DIR/override.conf" 2>/dev/null)" != $'[Service]\nNoNewPrivileges=false' ] || return 0
+# override goes in /etc.
+install_rdp_fix() {
   sudo mkdir -p "$KRDP_DROPIN_DIR"
   printf '[Service]\nNoNewPrivileges=false\n' | sudo tee "$KRDP_DROPIN_DIR/override.conf" >/dev/null
   systemctl --user daemon-reload
-  systemctl --user restart app-org.kde.krdpserver.service || warn "Could not restart the KRDP server. It will use the fix after the next login."
+}
+
+# KRDP needs a certificate. One that is already there is kept.
+create_rdp_certificate() {
+  [ ! -s "$KRDP_DATA_DIR/krdp.crt" ] || [ ! -s "$KRDP_DATA_DIR/krdp.key" ] || return 0
+  mkdir -p "$KRDP_DATA_DIR"
+  (umask 077 && openssl req -nodes -new -x509 -batch -days 3650 \
+    -keyout "$KRDP_DATA_DIR/krdp.key" -out "$KRDP_DATA_DIR/krdp.crt" 2>/dev/null)
+}
+
+# The same settings as Remote Desktop in System Settings: log in with this user's
+# Linux password, and start at login.
+write_rdp_settings() {
+  [ -n "$(kreadconfig6 --file krdpserverrc --group General --key Certificate)" ] || {
+    create_rdp_certificate || return 1
+    kwriteconfig6 --file krdpserverrc --group General --key Certificate "$KRDP_DATA_DIR/krdp.crt"
+    kwriteconfig6 --file krdpserverrc --group General --key CertificateKey "$KRDP_DATA_DIR/krdp.key"
+  }
+  kwriteconfig6 --file krdpserverrc --group General --key SystemUserEnabled true
+  kwriteconfig6 --file krdpserverrc --group General --key Autostart true
+}
+
+# Restarting KRDP drops open RDP sessions, so only do it when something changed.
+enable_rdp() {
+  local settings_file="${XDG_CONFIG_HOME:-$HOME/.config}/krdpserverrc"
+  local before
+  local restart="false"
+
+  if ! command -v krdpserver >/dev/null 2>&1 || ! command -v kwriteconfig6 >/dev/null 2>&1; then
+    warn "RDP was not turned on because KDE's RDP server (krdpserver) was not found."
+    return 0
+  fi
+
+  if [ "$(cat "$KRDP_DROPIN_DIR/override.conf" 2>/dev/null)" != $'[Service]\nNoNewPrivileges=false' ]; then
+    install_rdp_fix
+    restart="true"
+  fi
+
+  before="$(cat "$settings_file" 2>/dev/null || true)"
+  write_rdp_settings || { warn "RDP was not turned on because its certificate could not be created."; return 0; }
+  [ "$before" = "$(cat "$settings_file")" ] || restart="true"
+
+  # Without this, KDE asks someone at the screen to approve the remote session.
+  flatpak permission-set kde-authorized remote-desktop org.kde.krdpserver yes \
+    || warn "Could not pre-approve remote desktop. The box may ask for approval on its screen at the first RDP login."
+
+  systemctl --user enable "$KRDP_SERVICE" || warn "Could not set the RDP server to start at login."
+  if [ "$restart" = "true" ] || ! systemctl --user is-active --quiet "$KRDP_SERVICE"; then
+    systemctl --user restart "$KRDP_SERVICE" || { warn "Could not start the RDP server. It will start after the next login."; return 0; }
+  fi
+  log "RDP is on. Log in as $USER with this box's Linux password."
 }
 
 install_firefox_profile() {
@@ -297,7 +347,7 @@ main() {
   install_wallpaper
   if [ "$IS_ADMIN" = "true" ]; then
     [ "$DD_AUTOLOGIN" = "true" ] && configure_autologin
-    [ "$DD_REMOTE_ADMIN_RDP" = "true" ] && enable_rdp_fix
+    [ "$DD_REMOTE_ADMIN_RDP" = "true" ] && enable_rdp
   fi
 
   systemctl --user restart "$SERVICE_NAME"

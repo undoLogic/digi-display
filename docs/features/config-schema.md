@@ -32,7 +32,7 @@ Settings are resolved in this order, and each step overrides the one before:
 | `idle_return` | whole seconds, `0` = off | profile | Added to the URL as `idle_return=<seconds>`; the website does the reset |
 | `idle_lock_minutes` | whole minutes, `0` = off | profile | Lock the screen after this many idle minutes |
 | `remote_admin.ssh` | true/false | `false` | One-way: enables the SSH server |
-| `remote_admin.rdp` | true/false | `false` | One-way: installs the KRDP login fix |
+| `remote_admin.rdp` | true/false | `false` | One-way: turns on the RDP server, with Linux password login |
 | `reboot_after_apply` | true/false | `false` | Reboot when `apply` finishes successfully |
 | `token` | string | not set | Device token written by `just login`; secret |
 | `local.repository` | Git URL | required in local mode | |

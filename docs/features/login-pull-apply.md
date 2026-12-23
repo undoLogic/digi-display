@@ -54,7 +54,7 @@ Validates and resolves the config (see `config-schema.md`). If any later step ne
 6. Installs the Firefox profile and the `digidisplay.service` user service.
 7. Configures screen locking, power management, the on-screen keyboard, the menu and the wallpaper.
 8. Configures autologin if `autologin` is true.
-9. Installs the RDP fix if `remote_admin.rdp` is true.
+9. Turns on the RDP server if `remote_admin.rdp` is true.
 10. Restarts `digidisplay.service`.
 11. Reboots if `reboot_after_apply` is true.
 
