@@ -352,7 +352,7 @@ Rules:
    - Add one short, client-readable line to the current quarter's running list in the timeline (see `docs/timeline/README.md`).
    - Delete the to-do file.
 5. Work completed outside a to-do also gets one line in the current quarter's running list.
-6. Never create a new markdown file outside `docs/features/`, `docs/todos/`, `docs/timeline/`, `docs/bugs/` and `docs/journeys/` without the user asking. The project README (see "Project README Format") and a module's own README are allowed.
+6. Never create a new markdown file outside `docs/features/`, `docs/todos/`, `docs/timeline/`, `docs/bugs/`, `docs/journeys/` and `docs/previews/` without the user asking. The project README (see "Project README Format") and a module's own README are allowed.
 7. `docs/todos/` should be empty when the project is caught up.
 
 ---
