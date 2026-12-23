@@ -169,14 +169,26 @@ Do this on your own trusted network: until step 6 is finished, SSH still accepts
    Scan the QR code with your phone and approve the login.
 3. **In the Tailscale admin console, tag the box** (e.g. `tag:digidisplay`). **Then check key expiry is disabled** for it, and disable it there if it isn't. Otherwise the box drops off after about 180 days.
 4. From now on, connect to the box from your own computer **only through its Tailscale address**, even in the same room.
-5. **From your own computer, install your SSH public key on the box.** Do this before step 6, which turns password login off:
+5. **Add your SSH public key to the box.** Do this before step 6, which turns password login off.
+
+   From your own computer, SSH into the box with the admin password you chose when setting it up:
 
    ```bash
-   ssh-copy-id USERNAME@TAILSCALE-ADDRESS
-   ssh -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no USERNAME@TAILSCALE-ADDRESS
+   ssh USERNAME@TAILSCALE-HOST-NAME
    ```
 
-   The second command must log you in without the box's password. If it doesn't, fix that before going on.
+   Then, on the box:
+
+   ```bash
+   mkdir -p ~/.ssh
+   chmod 700 ~/.ssh
+   nano ~/.ssh/authorized_keys
+   chmod 600 ~/.ssh/authorized_keys
+   ```
+
+   In `nano`, paste your **public** key (the contents of your `.pub` file, never the private key) on one line, then save.
+
+   **Test it:** keep this session open and SSH in again from a second terminal. It must log you in without asking for the box's password. If it doesn't, fix that before going on.
 
 ### 6. Install DigiDisplay
 
@@ -234,7 +246,7 @@ Apply turns SSH password login off, and closes SSH and RDP on the local network.
 1. **SSH:** log in over the Tailscale address with your key. Then check a password login is refused. This must end in `Permission denied`, without asking for a password:
 
    ```bash
-   ssh -o PubkeyAuthentication=no USERNAME@TAILSCALE-ADDRESS
+   ssh -o PubkeyAuthentication=no USERNAME@TAILSCALE-HOST-NAME
    ```
 
 2. **RDP:** connect over the Tailscale address (e.g. with Remmina). Set the remote desktop login under Remote Desktop in the box's System Settings first. If it fails, see [Troubleshooting](#troubleshooting).
