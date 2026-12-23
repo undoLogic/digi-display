@@ -242,6 +242,14 @@ just status
 
 Apply turns SSH password login off, and closes SSH and RDP on the local network. You stay connected because you're on Tailscale.
 
+**Optional:** if the box still shows its old name in Tailscale, set it to the new hostname:
+
+```bash
+sudo tailscale set --hostname="$(hostname)"
+```
+
+From then on, connect with the new name.
+
 ### 7. Test
 
 1. **SSH:** log in over the Tailscale address with your key. Then check a password login is refused. This must end in `Permission denied`, without asking for a password:
