@@ -134,7 +134,13 @@ Do all BIOS settings in one go (the battery swap resets them anyway):
    ```
 
    Look for `* AP`. If it's missing, swap in a dongle that has it now, before setting anything else up.
-3. **Update Aurora** and let first-boot setup finish.
+3. **Update Aurora** and let first-boot setup finish:
+
+   ```bash
+   ujust update
+   ```
+
+   If it says automatic updates are currently running, let them finish, then run it again.
 4. Check whether an update is waiting:
 
    ```bash
