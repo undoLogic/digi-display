@@ -357,6 +357,16 @@ just apply
 
 Your config (`~/digidisplay.json`) and backups (`~/digidisplay-backups/`) live in your home folder, outside the repository.
 
+### Version number
+
+`just apply` starts by printing the version it is applying, in a line across the whole terminal, so you can confirm the box has the version you expect:
+
+```text
+################### Digi-Display Version 1.1.1 ###################
+```
+
+The number is in the `VERSION` file. How it goes up is under [Project Rules for Agents](#project-rules-for-agents).
+
 ## Recovery
 
 - **Wrong page or settings:** edit `~/digidisplay.json`, then `just apply`.
@@ -377,6 +387,14 @@ Your config (`~/digidisplay.json`) and backups (`~/digidisplay-backups/`) live i
 ## Documentation
 
 Start at [docs/README.md](docs/README.md).
+
+## Project Rules for Agents
+
+- **Version number:** increase the number in `VERSION` as part of every fix or feature, without being asked.
+  - Small fix: the last number goes up (1.1.1 to 1.1.2).
+  - Bigger fix or new feature: the middle number goes up and the last restarts at 0 (1.1.2 to 1.2.0). The agent chooses which one fits and says so.
+  - The first number changes only when the user asks.
+  - Changes that are not committed yet share one increase.
 
 ## License
 

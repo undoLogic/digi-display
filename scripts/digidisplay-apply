@@ -315,6 +315,7 @@ configure_autologin() {
 }
 
 main() {
+  show_version_banner
   log "DigiDisplay apply"
   log "Configuration: $(show_path "$CONFIG_FILE")"
 

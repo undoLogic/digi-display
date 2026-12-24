@@ -21,6 +21,22 @@ log() {
   printf '%s\n' "$*"
 }
 
+# Prints the version from the VERSION file, centred in a line of # as wide as the terminal.
+show_version_banner() {
+  local title=" Digi-Display Version $(cat "$REPO_DIR/VERSION") "
+  local width left right
+
+  width="$(tput cols 2>/dev/null || true)"
+  [ "${width:-0}" -gt 0 ] || width=80
+  left=$(( (width - ${#title}) / 2 ))
+  [ "$left" -ge 3 ] || left=3
+  right=$(( width - ${#title} - left ))
+  [ "$right" -ge 3 ] || right=3
+  printf '%*s' "$left" '' | tr ' ' '#'
+  printf '%s' "$title"
+  printf '%*s\n' "$right" '' | tr ' ' '#'
+}
+
 warn() {
   printf 'WARNING: %s\n' "$*" >&2
 }
