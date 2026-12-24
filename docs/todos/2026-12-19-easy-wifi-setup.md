@@ -194,6 +194,7 @@ Then run the full ship checklist below on one real box.
 - [ ] Kiosk boots to the URL after a reboot; keyboard appears on touch (terminal profile)
 - [ ] Firefox first-run screen cleared
 - [ ] Saved Wi-Fi connects; hotspot appears when Wi-Fi is off; setup page works from a phone
+- [ ] `iw dev` shows `type AP` on channel 6
 - [ ] `iw list` shows AP mode on the Wi-Fi adapter
 - [ ] Tailscale connected and tagged; **key expiry disabled** (check in the Tailscale admin console); reachable by the operator only; box can't reach other devices
 - [ ] Logged in over the Tailscale address, ran `just apply`, and the session stayed connected

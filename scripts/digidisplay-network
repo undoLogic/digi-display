@@ -32,6 +32,7 @@ HOTSPOT = "digidisplay-hotspot"
 HOTSPOT_UUID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "hotspot.digi-display.com"))
 HOTSPOT_FILE = CONNECTION_DIR / f"{HOTSPOT}.nmconnection"
 HOTSPOT_ADDRESS = "10.42.0.1"
+HOTSPOT_CHANNEL = 6     # fixed: NetworkManager once picked 13, which North American phones never scan
 SCREEN_PORT = 8480
 
 OFFLINE_SECONDS = 120   # without a connection before the hotspot opens
@@ -143,7 +144,7 @@ def hotspot_keyfile(ssid, password):
     ssid_bytes = "".join(f"{byte};" for byte in ssid.encode())
     return (
         f"[connection]\nid={HOTSPOT}\nuuid={HOTSPOT_UUID}\ntype=wifi\nautoconnect=false\nzone={HOTSPOT}\n"
-        f"\n[wifi]\nmode=ap\nband=bg\nssid={ssid_bytes}\n"
+        f"\n[wifi]\nmode=ap\nband=bg\nchannel={HOTSPOT_CHANNEL}\nssid={ssid_bytes}\n"
         f"\n[wifi-security]\nkey-mgmt=wpa-psk\nproto=rsn;\npairwise=ccmp;\ngroup=ccmp;\npmf=1\npsk={keyfile_value(password)}\n"
         f"\n[ipv4]\nmethod=shared\naddress1={HOTSPOT_ADDRESS}/24\n\n[ipv6]\nmethod=disabled\n"
     )

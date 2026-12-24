@@ -229,6 +229,7 @@ Example config. Replace every value with this box's own:
 - `mode` and `url`: see [Cloud and local mode](#cloud-and-local-mode)
 - `wifi`: the site's Wi-Fi, if you know it. Otherwise delete the whole `wifi` block.
 - `hotspot.password`: change it from the default for each customer (8 to 63 characters).
+- `hotspot.ssid`: optional. The hotspot's name is the box's hostname (e.g. `digi-customer-112`), not "DigiDisplay", unless you set this.
 - `remote_admin.rdp`: `true` if you manage the box over RDP. `just apply` then turns on the RDP server. SSH has no setting: it is always on, by key only.
 
 Keep real customer values in your own private config template, never in this repository.
@@ -386,6 +387,16 @@ Apache License 2.0. See `LICENSE` and `NOTICE`.
 
 
 ## Troubleshooting
+
+### The setup hotspot doesn't show up on a phone
+
+Look for the box's hostname (e.g. `digi-customer-112`), not "DigiDisplay", unless `hotspot.ssid` is set. If it isn't there, run this on the box while the hotspot is on:
+
+```bash
+iw dev
+```
+
+It should say `type AP` and `channel 6`. Phones and laptops in North America don't see channels above 11. If it shows any other channel, run `just apply` to set it back to 6, then wait about 2 minutes for the hotspot to reopen.
 
 ### Trying to connect over RDP starting but failing
 For the previous workaround, it should say NoNewPrivileges=no. yes means the restriction is still enabled.
